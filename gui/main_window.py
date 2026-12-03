@@ -1,147 +1,226 @@
 """
-main_window.py - BẢN PHÁC THẢO cửa sổ chính - Lâm.
-
-Bố cục:
-    Bên trái : chọn bộ dữ liệu (Small/Medium/Large), chọn thuật toán, nút "Chạy"
-    Bên phải : các tab  [Kết quả] [Gantt] [Hội tụ]
-Thuật toán chạy trong QThread để cửa sổ không bị đơ.
-
-Hiện tại dùng dữ liệu giả (fake_data.py). Khi các bạn bàn giao thì sửa các chỗ có ghi
-"TODO-GHÉP" bên dưới để dùng code thật.
+main_window.py - Cửa sổ chính tích hợp GA, WOA và dữ liệu UPMS.
+TV3 (Lâm): dùng dữ liệu thật, chạy thuật toán trong QThread.
+Chạy từ thư mục gốc dự án: python -m gui.main_window
 """
+from __future__ import annotations
+
 import sys
-import time
+from typing import Any, Callable
 
 from PyQt6.QtCore import QThread, pyqtSignal
-from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
-                             QGroupBox, QLabel, QComboBox, QPushButton, QTabWidget,
-                             QTableWidget, QTableWidgetItem, QMessageBox)
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
+    QGroupBox, QLabel, QComboBox, QPushButton, QTabWidget,
+    QTableWidget, QTableWidgetItem, QMessageBox, QStackedWidget,
+    QProgressBar, QHeaderView,
+)
 
+from algorithms.genetic import run_ga
+from algorithms.whale import run_woa
+from core.problem import validate_result_contract
 from gui.gantt_chart import GanttChart
 from gui.convergence_chart import ConvergenceChart
-from data import fake_data                                   # TODO-GHÉP: bỏ khi có code thật
-
-# TODO-GHÉP: bỏ comment khi các bạn đã push code
-# from genetic import run_ga
-# from whale import run_woa
-# from ga_widget import GAWidget
-# from woa_widget import WOAWidget
-# from data_widget import DataWidget
-
-SIZES = {"Small (10 x 3)": (10, 3), "Medium (30 x 5)": (30, 5), "Large (100 x 10)": (100, 10)}
+from gui.ga_widget import GAWidget
+from gui.woa_widget import WOAWidget
+from gui.data_widget import DataWidget
 
 
-def fake_run(name):
-    """Hàm chạy giả (thay cho run_ga / run_woa): chờ 1 giây rồi trả về result giả."""
-    def run(P, params):
-        time.sleep(1)
-        return fake_data.make_fake_result(P, seed=1 if name == "GA" else 2)
-    return run
+class AlgorithmWorker(QThread):
+    """Chạy thuật toán ở luồng nền; chỉ gửi signal, không thao tác trực tiếp UI."""
+    finished_ok = pyqtSignal(str, dict)
+    failed = pyqtSignal(str)
+    progress = pyqtSignal(str, float)
 
-
-ALGORITHMS = {"GA": fake_run("GA"), "WOA": fake_run("WOA")}   # TODO-GHÉP: {"GA": run_ga, "WOA": run_woa}
-
-
-class Worker(QThread):
-    """Luồng nền: chạy thuật toán xong thì báo về cửa sổ chính bằng signal."""
-    finished_ok = pyqtSignal(dict)      # gửi result
-    failed = pyqtSignal(str)            # gửi thông báo lỗi
-
-    def __init__(self, run_fn, problem, params):
+    def __init__(
+        self,
+        algorithm_name: str,
+        run_fn: Callable[..., dict],
+        problem: Any,
+        params: dict,
+    ) -> None:
         super().__init__()
-        self.run_fn, self.problem, self.params = run_fn, problem, params
+        self.algorithm_name = algorithm_name
+        self.run_fn = run_fn
+        self.problem = problem
+        self.params = params
 
-    def run(self):                      # hàm này chạy ở luồng nền, KHÔNG được đụng vào giao diện
+    def _on_progress(self, generation: int, best_makespan: float, assignment: list) -> None:
+        # Phần trăm tiến độ chỉ là ước lượng theo số thế hệ/vòng lặp.
+        total = max(1, int(self.params.get("max_generations", 199)))
+        percent = min(100.0, max(0.0, generation / total * 100.0))
+        self.progress.emit(
+            f"{self.algorithm_name}: vòng {generation}/{total} — "
+            f"Makespan tốt nhất {best_makespan:.2f}",
+            percent,
+        )
+
+    def run(self) -> None:
         try:
-            self.finished_ok.emit(self.run_fn(self.problem, self.params))
-        except Exception as e:
-            self.failed.emit(str(e))
+            result = self.run_fn(
+                self.problem,
+                self.params,
+                callback=self._on_progress,
+            )
+            validate_result_contract(result, self.problem)
+            self.finished_ok.emit(self.algorithm_name, result)
+        except Exception as exc:
+            self.failed.emit(f"{self.algorithm_name}: {type(exc).__name__}: {exc}")
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("UPMS Scheduling Optimizer - GA & WOA")
-        self.resize(1100, 650)
-        self.results = {}               # lưu result của từng thuật toán để vẽ so sánh
+        self.setWindowTitle("UPMS Scheduling Optimizer — GA & WOA")
+        self.resize(1280, 820)
+        self.results: dict[str, dict] = {}
+        self.worker: AlgorithmWorker | None = None
 
-        # ---------- Cột trái: điều khiển ----------
-        self.cb_size = QComboBox();  self.cb_size.addItems(SIZES.keys())
-        self.cb_algo = QComboBox();  self.cb_algo.addItems(ALGORITHMS.keys())
+        # Khối cấu hình thuật toán.
+        self.algorithm_combo = QComboBox()
+        self.algorithm_combo.addItems(["GA", "WOA"])
+        self.ga_widget = GAWidget()
+        self.woa_widget = WOAWidget()
+        self.param_stack = QStackedWidget()
+        self.param_stack.addWidget(self.ga_widget)
+        self.param_stack.addWidget(self.woa_widget)
+        self.algorithm_combo.currentIndexChanged.connect(self.param_stack.setCurrentIndex)
+
         self.btn_run = QPushButton("Chạy thuật toán")
         self.btn_run.clicked.connect(self.on_run)
-        self.lbl_status = QLabel("Sẵn sàng")
+        self.status_label = QLabel("Sẵn sàng.")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
 
-        box = QGroupBox("Cấu hình")
-        form = QVBoxLayout(box)
-        form.addWidget(QLabel("Bộ dữ liệu:")); form.addWidget(self.cb_size)
-        form.addWidget(QLabel("Thuật toán:"));  form.addWidget(self.cb_algo)
-        # TODO-GHÉP: form.addWidget(GAWidget()), form.addWidget(WOAWidget()), form.addWidget(DataWidget())
-        form.addWidget(self.btn_run)
-        form.addWidget(self.lbl_status)
-        form.addStretch()
+        control_box = QGroupBox("Điều khiển thuật toán")
+        control_layout = QVBoxLayout(control_box)
+        control_layout.addWidget(QLabel("Thuật toán:"))
+        control_layout.addWidget(self.algorithm_combo)
+        control_layout.addWidget(self.param_stack)
+        control_layout.addWidget(self.btn_run)
+        control_layout.addWidget(self.status_label)
+        control_layout.addWidget(self.progress_bar)
 
-        # ---------- Cột phải: các tab kết quả ----------
-        self.lbl_summary = QLabel("Chưa có kết quả")
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Công việc", "Máy được giao"])
-        tab_result = QWidget()
-        lay = QVBoxLayout(tab_result)
-        lay.addWidget(self.lbl_summary); lay.addWidget(self.table)
+        # Widget dữ liệu có sẵn chức năng chọn Small/Medium/Large, nạp JSON,
+        # tạo ma trận và hiển thị ma trận P.
+        self.data_widget = DataWidget()
 
-        self.gantt = GanttChart()
-        self.conv = ConvergenceChart()
-        tabs = QTabWidget()
-        tabs.addTab(tab_result, "Kết quả")
-        tabs.addTab(self.gantt, "Biểu đồ Gantt")
-        tabs.addTab(self.conv, "Đồ thị hội tụ")
+        # Kết quả.
+        self.summary_label = QLabel("Chưa có kết quả.")
+        self.assignment_table = QTableWidget(0, 2)
+        self.assignment_table.setHorizontalHeaderLabels(["Công việc", "Máy được giao"])
+        self.assignment_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        result_page = QWidget()
+        result_layout = QVBoxLayout(result_page)
+        result_layout.addWidget(self.summary_label)
+        result_layout.addWidget(self.assignment_table)
+
+        self.gantt_chart = GanttChart()
+        self.convergence_chart = ConvergenceChart()
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.data_widget, "Dữ liệu")
+        self.tabs.addTab(result_page, "Kết quả")
+        self.tabs.addTab(self.gantt_chart, "Biểu đồ Gantt")
+        self.tabs.addTab(self.convergence_chart, "Đồ thị hội tụ")
 
         central = QWidget()
-        root = QHBoxLayout(central)
-        root.addWidget(box, 1)
-        root.addWidget(tabs, 3)
+        layout = QHBoxLayout(central)
+        layout.addWidget(control_box, 1)
+        layout.addWidget(self.tabs, 3)
         self.setCentralWidget(central)
 
-    # ---------- Xử lý khi bấm nút Chạy ----------
-    def on_run(self):
-        n_jobs, n_machines = SIZES[self.cb_size.currentText()]
-        # TODO-GHÉP: problem = data_widget.get_problem()  /  P = data_widget.get_selected_matrix()
-        self.P = fake_data.make_fake_matrix(n_jobs, n_machines)
-        self.algo_name = self.cb_algo.currentText()
-        params = {}                                    # TODO-GHÉP: ga_widget.get_params() / woa_widget.get_params()
+    def _current_params(self) -> dict:
+        if self.algorithm_combo.currentText() == "GA":
+            return self.ga_widget.get_params()
+        return self.woa_widget.get_params()
 
-        self.btn_run.setEnabled(False)                 # tránh bấm 2 lần
-        self.lbl_status.setText(f"Đang chạy {self.algo_name}...")
-        self.worker = Worker(ALGORITHMS[self.algo_name], self.P, params)
+    def on_run(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            return
+
+        try:
+            problem = self.data_widget.get_problem()
+        except Exception as exc:
+            QMessageBox.warning(self, "Chưa có dữ liệu", str(exc))
+            self.tabs.setCurrentWidget(self.data_widget)
+            return
+
+        name = self.algorithm_combo.currentText()
+        run_fn = run_ga if name == "GA" else run_woa
+        params = self._current_params()
+
+        self.btn_run.setEnabled(False)
+        self.algorithm_combo.setEnabled(False)
+        self.status_label.setText(f"Đang chạy {name}...")
+        self.progress_bar.setValue(0)
+
+        self.worker = AlgorithmWorker(name, run_fn, problem, params)
+        self.worker.progress.connect(self.on_progress)
         self.worker.finished_ok.connect(self.on_done)
         self.worker.failed.connect(self.on_error)
+        self.worker.finished.connect(self.on_worker_finished)
         self.worker.start()
 
-    def on_done(self, result):
+    def on_progress(self, message: str, percent: float) -> None:
+        self.status_label.setText(message)
+        self.progress_bar.setValue(int(percent))
+
+    def on_done(self, algorithm_name: str, result: dict) -> None:
+        self.results[algorithm_name] = result
+        self.status_label.setText(f"{algorithm_name} hoàn thành.")
+        self.progress_bar.setValue(100)
+
+        self.summary_label.setText(
+            f"Thuật toán: {algorithm_name}  |  "
+            f"Makespan: {result['makespan']:.2f}  |  "
+            f"Runtime: {result['runtime']:.3f} giây  |  "
+            f"NFE: {result['evaluation_count']}"
+        )
+
+        assignment = result["assignment"]
+        self.assignment_table.setRowCount(len(assignment))
+        for job_id, machine_id in enumerate(assignment):
+            self.assignment_table.setItem(job_id, 0, QTableWidgetItem(f"Job {job_id}"))
+            self.assignment_table.setItem(
+                job_id, 1, QTableWidgetItem(f"Máy {machine_id}")
+            )
+
+        problem = self.data_widget.get_problem()
+        self.gantt_chart.plot(
+            result["schedule"], problem.num_machines, result["makespan"]
+        )
+        curves = {
+            name: data["convergence"] for name, data in self.results.items()
+        }
+        self.convergence_chart.plot_many(curves)
+        self.tabs.setCurrentIndex(1)
+
+    def on_error(self, message: str) -> None:
+        self.status_label.setText("Có lỗi khi chạy thuật toán.")
+        QMessageBox.critical(self, "Lỗi thực thi", message)
+
+    def on_worker_finished(self) -> None:
         self.btn_run.setEnabled(True)
-        self.lbl_status.setText("Hoàn thành")
-        self.results[self.algo_name] = result
-        n_machines = self.P.shape[1]
+        self.algorithm_combo.setEnabled(True)
+        self.worker = None
 
-        self.lbl_summary.setText(f"Makespan tốt nhất: {result['makespan']:.2f}   |   "
-                                 f"Thời gian chạy: {result['runtime']} s   |   "
-                                 f"Số lần đánh giá: {result['evaluation_count']}")
-        self.table.setRowCount(len(result["assignment"]))
-        for job, m in enumerate(result["assignment"]):
-            self.table.setItem(job, 0, QTableWidgetItem(f"Job {job}"))
-            self.table.setItem(job, 1, QTableWidgetItem(f"Máy {m}"))
+    def closeEvent(self, event) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.quit()
+            self.worker.wait()
+        event.accept()
 
-        self.gantt.plot(result["schedule"], n_machines, result["makespan"])
-        self.conv.plot_many({n: r["convergence"] for n, r in self.results.items()})
 
-    def on_error(self, message):
-        self.btn_run.setEnabled(True)
-        self.lbl_status.setText("Lỗi")
-        QMessageBox.critical(self, "Lỗi", message)
+def main() -> int:
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    win = MainWindow()
-    win.show()
-    sys.exit(app.exec())
+    raise SystemExit(main())

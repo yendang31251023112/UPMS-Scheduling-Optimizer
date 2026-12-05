@@ -1,6 +1,4 @@
-"""
-Cột CSV thô: algorithm,dataset,seed,makespan,runtime,evaluation_count
-"""
+
 from __future__ import annotations
 import csv
 import math
@@ -85,4 +83,3 @@ def save_summary_csv(summary, path):
         writer.writeheader()
         writer.writerows(summary)
     return path
-

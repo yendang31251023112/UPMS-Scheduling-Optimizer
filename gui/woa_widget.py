@@ -47,7 +47,7 @@ class WOAWidget(QWidget):
     - Kích thước bầy đàn (N_pop)
     - Số vòng lặp tối đa (T)
     - Hằng số xoắn ốc (b)
-    - Hệ số điều khiển a_max, a_min (giảm tuyến tính từ a_max về a_min)
+    - Hệ số điều khiển a_max, a_min (yêu cầu a_max > a_min >= 0.0)
     - Seed ngẫu nhiên (tùy chọn)
     """
 
@@ -108,8 +108,15 @@ class WOAWidget(QWidget):
         self.spin_a_min.setSingleStep(0.1)
         self.spin_a_min.setDecimals(2)
         self.spin_a_min.setValue(WOA_A_MIN)
-        self.spin_a_min.setToolTip("Giá trị kết thúc của hệ số điều khiển a để hội tụ khai thác (Mặc định: 0.0).")
+        self.spin_a_min.setToolTip("Giá trị kết thúc của hệ số điều khiển a để hội tụ khai thác (Mặc định: 0.0; phải nhỏ hơn a_max).")
         form_layout.addRow(QLabel("Hệ số a kết thúc (a_min):"), self.spin_a_min)
+
+        # Nhãn cảnh báo validation khi a_min >= a_max
+        self.lbl_warning = QLabel("")
+        self.lbl_warning.setWordWrap(True)
+        self.lbl_warning.setStyleSheet("color: #D32F2F; font-weight: bold;")
+        self.lbl_warning.setVisible(False)
+        form_layout.addRow(self.lbl_warning)
 
         # 6. Tùy chọn Seed cố định
         seed_layout = QHBoxLayout()
@@ -150,7 +157,34 @@ class WOAWidget(QWidget):
         self.check_seed.toggled.connect(self._on_param_changed)
         self.spin_seed.valueChanged.connect(self._on_param_changed)
 
+        self._validate_a_bounds()
+
+    def _validate_a_bounds(self) -> bool:
+        """Kiểm tra điều kiện a_max > a_min >= 0.0 và cập nhật cảnh báo trên UI."""
+        a_max = self.spin_a_max.value()
+        a_min = self.spin_a_min.value()
+        if not (a_max > a_min >= 0.0):
+            self.lbl_warning.setText(
+                f"Cảnh báo: Tham số không hợp lệ (a_min = {a_min:.2f} >= a_max = {a_max:.2f}). "
+                "Vui lòng điều chỉnh để a_min < a_max."
+            )
+            self.lbl_warning.setVisible(True)
+            self.spin_a_min.setStyleSheet("border: 1px solid #D32F2F;")
+            self.spin_a_max.setStyleSheet("border: 1px solid #D32F2F;")
+            return False
+
+        self.lbl_warning.clear()
+        self.lbl_warning.setVisible(False)
+        self.spin_a_min.setStyleSheet("")
+        self.spin_a_max.setStyleSheet("")
+        return True
+
+    def is_valid(self) -> bool:
+        """Trả về True nếu toàn bộ tham số trên widget hợp lệ."""
+        return self._validate_a_bounds()
+
     def _on_param_changed(self) -> None:
+        self._validate_a_bounds()
         if self.params_changed is not None:
             self.params_changed.emit()
 
@@ -161,6 +195,12 @@ class WOAWidget(QWidget):
         Returns:
             Dict[str, Any]: Dictionary tham số chuẩn truyền vào run_woa().
         """
+        if not self._validate_a_bounds():
+            raise ValueError(
+                f"Tham số WOA không hợp lệ: yêu cầu a_max > a_min >= 0.0 "
+                f"(nhận a_max={self.spin_a_max.value():.2f}, a_min={self.spin_a_min.value():.2f})."
+            )
+
         seed_val = self.spin_seed.value() if self.check_seed.isChecked() else None
         pop_size = self.spin_pop_size.value()
         max_gen = self.spin_max_gen.value()
@@ -193,6 +233,7 @@ class WOAWidget(QWidget):
                 self.spin_seed.setValue(int(seed_val))
             else:
                 self.check_seed.setChecked(False)
+        self._validate_a_bounds()
 
     def set_benchmark_mode(self, enabled: bool) -> None:
         """
@@ -219,3 +260,4 @@ class WOAWidget(QWidget):
         self.spin_a_max.setValue(WOA_A_MAX)
         self.spin_a_min.setValue(WOA_A_MIN)
         self.check_seed.setChecked(False)
+        self._validate_a_bounds()

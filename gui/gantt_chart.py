@@ -18,7 +18,7 @@ class GanttChart(FigureCanvasQTAgg):
         super().__init__(self.figure)
         self.setParent(parent)
 
-    def plot(self, schedule, n_machines, makespan=None):
+    def plot(self, schedule, n_machines, makespan=None, title=None):
         """schedule: list (machine_id, job_id, start_time, end_time), Job ID tăng dần."""
         ax = self.ax
         ax.clear()                                  # xóa hình cũ trước khi vẽ lại
@@ -43,6 +43,11 @@ class GanttChart(FigureCanvasQTAgg):
         ax.set_yticklabels([f"Máy {m}" for m in range(n_machines)])
         ax.set_ylim(n_machines - 0.4, -1.3)         # Máy 0 trên cùng, chừa chỗ cho chữ Makespan
         ax.set_xlabel("Thời gian")
-        ax.set_title("Biểu đồ Gantt - lịch trình công việc")
+        ax.set_title(title or "Biểu đồ Gantt - lịch trình công việc")
         ax.grid(axis="x", alpha=0.3)
         self.draw()                                 # vẽ lên màn hình
+
+    def clear_plot(self):
+        """Xóa hình (dùng khi đổi bộ dữ liệu, tránh còn hình của bộ cũ)."""
+        self.ax.clear()
+        self.draw()

@@ -8,8 +8,11 @@ Kịch bản thực thi thực nghiệm đối đầu tuần tự giữa GA và 
     => Tổng cộng: 2 x 3 x 30 = 180 runs.
 
 Hỗ trợ:
-- Truyền initial_population cho thuật toán (WOA) khi chạy ghép cặp hoặc khảo sát.
-- Chế độ --dry-run: chạy thử 5 seed đầu tiên trên bộ Small (10 lượt) và xuất ra test_benchmark.csv.
+- Đồng bộ 6 cột bắt buộc ('algorithm', 'dataset', 'seed', 'makespan', 'runtime', 'evaluation_count')
+  cùng cột bổ sung 'assignment' cho các module thống kê.
+- Sử dụng core.dataset_loader.load_problem() khi đọc file JSON từ data/.
+- Truyền initial_population cho WOA khi chạy ghép cặp hoặc khảo sát.
+- Chế độ --dry-run: chạy thử 5 seed đầu tiên trên bộ Small (10 lượt) và xuất ra results/test_benchmark.csv.
 """
 
 import argparse
@@ -40,6 +43,7 @@ from core.config import (
     WOA_A_MIN,
     WOA_B,
 )
+from core.dataset_loader import load_problem
 from core.problem import UPMSProblem
 
 DATASET_FALLBACK_SEEDS = {
@@ -49,19 +53,19 @@ DATASET_FALLBACK_SEEDS = {
 }
 
 CSV_COLUMNS = [
-    "Algorithm",
-    "Dataset",
-    "Seed",
-    "Best_Makespan",
-    "Runtime",
-    "NFE",
-    "Assignment",
+    "algorithm",
+    "dataset",
+    "seed",
+    "makespan",
+    "runtime",
+    "evaluation_count",
+    "assignment",
 ]
 
 
 def load_benchmark_problem(dataset_name: str, data_dir: str = "data") -> UPMSProblem:
     """
-    Nạp bài toán UPMS từ thư mục data/ (JSON) nếu có;
+    Nạp bài toán UPMS từ thư mục data/ (JSON) thông qua load_problem() để kiểm tra biên [10, 100];
     nếu chưa có file JSON thì sinh tái lập theo thông số chuẩn trong BENCHMARK_DATASETS.
     """
     if dataset_name not in BENCHMARK_DATASETS:
@@ -71,9 +75,7 @@ def load_benchmark_problem(dataset_name: str, data_dir: str = "data") -> UPMSPro
     json_path = os.path.join(data_dir, info["filename"])
 
     if os.path.isfile(json_path):
-        with open(json_path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-        return UPMSProblem.from_dict(raw)
+        return load_problem(json_path)
 
     return UPMSProblem.generate_random_instance(
         num_jobs=info["num_jobs"],
@@ -87,7 +89,7 @@ def load_benchmark_problem(dataset_name: str, data_dir: str = "data") -> UPMSPro
 def run_benchmark(
     datasets: Optional[List[str]] = None,
     seeds: Optional[List[int]] = None,
-    output_csv: str = "benchmark_results.csv",
+    output_csv: str = "results/benchmark_raw.csv",
     data_dir: str = "data",
     initial_populations: Optional[Dict[tuple, np.ndarray]] = None,
     verbose: bool = True,
@@ -126,13 +128,13 @@ def run_benchmark(
             ga_res = run_ga(problem, params=ga_params)
             records.append(
                 {
-                    "Algorithm": "GA",
-                    "Dataset": ds_name,
-                    "Seed": seed,
-                    "Best_Makespan": round(float(ga_res["makespan"]), 4),
-                    "Runtime": round(float(ga_res["runtime"]), 6),
-                    "NFE": int(ga_res["evaluation_count"]),
-                    "Assignment": json.dumps(ga_res["assignment"]),
+                    "algorithm": "GA",
+                    "dataset": ds_name,
+                    "seed": seed,
+                    "makespan": float(ga_res["makespan"]),
+                    "runtime": round(float(ga_res["runtime"]), 6),
+                    "evaluation_count": int(ga_res["evaluation_count"]),
+                    "assignment": json.dumps(ga_res["assignment"]),
                 }
             )
             if verbose:
@@ -161,13 +163,13 @@ def run_benchmark(
             woa_res = run_woa(problem, params=woa_params)
             records.append(
                 {
-                    "Algorithm": "WOA",
-                    "Dataset": ds_name,
-                    "Seed": seed,
-                    "Best_Makespan": round(float(woa_res["makespan"]), 4),
-                    "Runtime": round(float(woa_res["runtime"]), 6),
-                    "NFE": int(woa_res["evaluation_count"]),
-                    "Assignment": json.dumps(woa_res["assignment"]),
+                    "algorithm": "WOA",
+                    "dataset": ds_name,
+                    "seed": seed,
+                    "makespan": float(woa_res["makespan"]),
+                    "runtime": round(float(woa_res["runtime"]), 6),
+                    "evaluation_count": int(woa_res["evaluation_count"]),
+                    "assignment": json.dumps(woa_res["assignment"]),
                 }
             )
             if verbose:
@@ -193,13 +195,13 @@ def main() -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Chạy thử nhanh 5 seed đầu tiên trên bộ Small và xuất ra test_benchmark.csv.",
+        help="Chạy thử nhanh 5 seed đầu tiên trên bộ Small và xuất ra results/test_benchmark.csv.",
     )
     parser.add_argument(
         "--output",
         type=str,
         default=None,
-        help="Đường dẫn file CSV xuất kết quả (mặc định: benchmark_results.csv hoặc test_benchmark.csv khi dry-run).",
+        help="Đường dẫn file CSV xuất kết quả (mặc định: results/benchmark_raw.csv hoặc results/test_benchmark.csv khi dry-run).",
     )
     parser.add_argument(
         "--data-dir",
@@ -210,7 +212,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.dry_run:
-        out_path = args.output or "test_benchmark.csv"
+        out_path = args.output or os.path.join("results", "test_benchmark.csv")
         print("=== CHẠY THỬ BENCHMARK (DRY-RUN: SMALL, 5 SEEDS ĐẦU TIÊN) ===")
         run_benchmark(
             datasets=["small"],
@@ -219,7 +221,7 @@ def main() -> None:
             data_dir=args.data_dir,
         )
     else:
-        out_path = args.output or "benchmark_results.csv"
+        out_path = args.output or os.path.join("results", "benchmark_raw.csv")
         print("=== CHẠY BENCHMARK CHÍNH THỨC (180 LƯỢT: GA vs WOA) ===")
         run_benchmark(
             datasets=list(BENCHMARK_DATASETS.keys()),

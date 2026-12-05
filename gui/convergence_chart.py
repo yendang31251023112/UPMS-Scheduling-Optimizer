@@ -36,3 +36,8 @@ class ConvergenceChart(FigureCanvasQTAgg):
         ax.grid(alpha=0.3)
         ax.legend()
         self.draw()
+
+    def clear_plot(self):
+        """Xóa hình (dùng khi đổi bộ dữ liệu)."""
+        self.ax.clear()
+        self.draw()

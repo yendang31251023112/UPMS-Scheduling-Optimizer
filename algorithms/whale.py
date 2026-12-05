@@ -6,6 +6,7 @@ theo Mirjalili & Lewis (2016), kết hợp cơ chế rời rạc hóa Clamping &
 cho bài toán Lập lịch máy song song không đồng nhất (UPMS - R || Cmax).
 """
 
+import math
 import os
 import sys
 import time
@@ -13,7 +14,6 @@ from typing import Any, Callable, Dict, Optional
 
 import numpy as np
 
-# Hỗ trợ chạy trực tiếp file algorithms/whale.py từ VS Code hoặc console
 if __name__ == "__main__" and __package__ is None:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -61,6 +61,13 @@ def run_woa(
     seed = params.get("seed", None)
     initial_population = params.get("initial_population", None)
 
+    if not math.isfinite(b) or b <= 0.0:
+        raise ValueError(f"Tham số WOA b phải là số thực hữu hạn > 0, nhận: {b}")
+    if not math.isfinite(a_max) or not math.isfinite(a_min) or not (a_max > a_min >= 0.0):
+        raise ValueError(
+            f"Tham số WOA không hợp lệ: yêu cầu a_max > a_min >= 0.0, nhận a_max={a_max}, a_min={a_min}"
+        )
+
     n_jobs = problem.num_jobs
     n_machines = problem.num_machines
 
@@ -86,7 +93,6 @@ def run_woa(
     callback_time = 0.0
     start_time = time.perf_counter()
 
-    # 1. Khởi tạo quần thể liên tục trong [0, M)
     if initial_population is not None:
         positions = np.array(initial_population, dtype=float, copy=True)
     else:
@@ -104,16 +110,15 @@ def run_woa(
             best_pos = positions[i].copy()
             best_assignment = assign.copy()
 
-    convergence = [best_makespan]  # convergence[0]: Best sau khởi tạo
+    convergence = [best_makespan]
 
     if callback is not None:
         cb_start = time.perf_counter()
         callback(0, best_makespan, best_assignment.tolist())
         callback_time += time.perf_counter() - cb_start
 
-    # 2. Vòng lặp chính WOA nguyên bản
     for t in range(1, max_iter + 1):
-        a = a_max - (a_max - a_min) * (t / max_iter)  # Giảm tuyến tính từ 2 về 0
+        a = a_max - (a_max - a_min) * (t / max_iter)
 
         for i in range(pop_size):
             r1 = rng.random(n_jobs)
@@ -125,21 +130,17 @@ def run_woa(
 
             if p < 0.5:
                 if np.abs(A).mean() < 1.0:
-                    # Bao vây con mồi (Encircling prey)
                     D = np.abs(C * best_pos - positions[i])
                     new_pos = best_pos - A * D
                 else:
-                    # Tìm kiếm con mồi ngẫu nhiên (Search for prey)
                     rand_idx = rng.integers(0, pop_size)
                     X_rand = positions[rand_idx]
                     D = np.abs(C * X_rand - positions[i])
                     new_pos = X_rand - A * D
             else:
-                # Tấn công theo đường xoắn ốc (Spiral updating)
                 D_prime = np.abs(best_pos - positions[i])
                 new_pos = D_prime * np.exp(b * l) * np.cos(2.0 * np.pi * l) + best_pos
 
-            # Clamping về miền [0, M) và rời rạc hóa về [0, M - 1]
             positions[i] = np.clip(new_pos, 0.0, n_machines - 1e-9)
             assign = clamping_floor_mapping(positions[i], n_machines)
             val = evaluate(assign)
@@ -176,33 +177,3 @@ def run_woa(
         max_evaluations=max_nfe,
     )
     return result
-
-
-if __name__ == "__main__":
-    problem = UPMSProblem.generate_random_instance(
-        num_jobs=10, num_machines=3, seed=42
-    )
-
-    def progress_callback(gen: int, best_ms: float, best_assign: list) -> None:
-        if gen == 0 or gen % 50 == 0 or gen == MAX_GENERATIONS:
-            print(f"  [Gen {gen:3d}/{MAX_GENERATIONS}] Best Makespan: {best_ms:7.2f}")
-
-    print("=== KẾT QUẢ CHẠY THỬ WOA PROTOTYPE (SMALL 10x3 - TÍCH HỢP CORE) ===")
-    res = run_woa(
-        problem,
-        params={
-            "population_size": POPULATION_SIZE,
-            "max_generations": MAX_GENERATIONS,
-            "max_evaluations": MAX_EVALUATIONS,
-            "b": WOA_B,
-            "seed": 42,
-        },
-        callback=progress_callback,
-    )
-
-    print(f"Best Makespan   : {res['makespan']:.2f}")
-    print(f"Assignment      : {res['assignment']}")
-    print(f"Evaluation Count: {res['evaluation_count']}")
-    print(f"Convergence Len : {len(res['convergence'])} (Start: {res['convergence'][0]:.2f} -> End: {res['convergence'][-1]:.2f})")
-    print(f"Runtime         : {res['runtime']:.4f} s (đã loại trừ thời gian callback)")
-    print("validate_result_contract(): PASSED")

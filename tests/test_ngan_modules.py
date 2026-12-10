@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 from core.dataset_loader import generate_standard_datasets, load_problem
 from core.summary_statistics import summarize_results
-from tests.statistical_tests import build_final_table, compare_algorithms, holm_adjust
+from tests.statistical_tests import build_final_table, cliffs_delta, compare_algorithms, holm_adjust
 
 
 class TestNganModules(unittest.TestCase):
@@ -40,6 +40,19 @@ class TestNganModules(unittest.TestCase):
         self.assertEqual(result["Worst"], 20)
         self.assertEqual(result["Mean"], 15)
         self.assertAlmostEqual(result["Sample StdDev"], 2 ** 0.5 * 5)
+
+    def test_success_rate_uses_best_known_across_algorithms(self):
+        rows = [self._row("GA", "small", 1, 10), self._row("GA", "small", 2, 12),
+                self._row("WOA", "small", 1, 12), self._row("WOA", "small", 2, 13)]
+        by_alg = {r["algorithm"]: r for r in summarize_results(rows)}
+        self.assertEqual(by_alg["GA"]["Success Rate (%)"], 50.0)
+        self.assertEqual(by_alg["WOA"]["Success Rate (%)"], 0.0)
+        self.assertEqual(by_alg["WOA"]["Best Known"], 10)
+
+    def test_cliffs_delta(self):
+        self.assertEqual(cliffs_delta([1, 2], [3, 4]), 1.0)
+        self.assertEqual(cliffs_delta([3, 4], [1, 2]), -1.0)
+        self.assertEqual(cliffs_delta([1, 2], [1, 2]), 0.0)
 
     def test_holm(self):
         adjusted = holm_adjust([0.01, 0.04, 0.03])

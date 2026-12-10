@@ -34,6 +34,30 @@ def _mwu_p(a, b):
     return float(mannwhitneyu(a, b, alternative="two-sided", method="auto").pvalue)
 
 
+def cliffs_delta(a, b):
+    """Effect size Cliff's delta cho bài toán cực tiểu hóa, nằm trong [-1, 1].
+
+    delta = P(b > a) - P(a > b). delta > 0 nghĩa là a (thường cho Makespan nhỏ
+    hơn) tốt hơn b. Quan hệ với Vargha-Delaney: A12 = (delta + 1) / 2.
+    """
+    if not a or not b:
+        raise ValueError("Hai mẫu không được rỗng.")
+    score = sum((y > x) - (x > y) for x in a for y in b)
+    return score / (len(a) * len(b))
+
+
+def effect_magnitude(delta):
+    """Ngưỡng diễn giải của Romano et al. (2006)."""
+    d = abs(delta)
+    if d < 0.147:
+        return "negligible"
+    if d < 0.33:
+        return "small"
+    if d < 0.474:
+        return "medium"
+    return "large"
+
+
 def _wilcoxon_p(pa, pb):
     if all(x == y for x, y in zip(pa, pb)):   # mọi hiệu bằng 0
         return 1.0
@@ -68,6 +92,8 @@ def compare_algorithms(rows, algorithm_a="GA", algorithm_b="WOA", alpha=STATISTI
             "mean_a": mean_a, "mean_b": mean_b,
             "better": (algorithm_a if mean_a < mean_b else
                        algorithm_b if mean_b < mean_a else "tie"),
+            "cliffs_delta": cliffs_delta(a, b),
+            "effect_size": effect_magnitude(cliffs_delta(a, b)),
             "mann_whitney_u_p": _mwu_p(a, b),
             "wilcoxon_p": (_wilcoxon_p([a_by[s] for s in common], [b_by[s] for s in common])
                            if len(common) >= 2 else float("nan")),
@@ -94,7 +120,8 @@ def build_final_table(summary, tests):
         t = by_ds.get(s["dataset"], {})
         row = dict(s)
         for key in ("mann_whitney_u_p", "mann_whitney_u_p_holm",
-                    "wilcoxon_p", "wilcoxon_p_holm", "better"):
+                    "wilcoxon_p", "wilcoxon_p_holm", "better",
+                    "cliffs_delta", "effect_size"):
             row[key] = t.get(key, "")
         table.append(row)
     return table

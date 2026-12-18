@@ -1,4 +1,3 @@
-"""Widget PyQt6 chọn, xem và nạp ma trận thời gian xử lý UPMS."""
 from __future__ import annotations
 from pathlib import Path
 import numpy as np
@@ -10,7 +9,9 @@ from PyQt6.QtWidgets import (
 )
 
 from core.config import BENCHMARK_DATASETS
-from core.dataset_loader import generate_problem, load_problem
+from core.dataset_loader import (
+    generate_problem, load_matrix_csv, load_problem, load_standard_problem, save_problem,
+)
 
 
 class DataWidget(QWidget):
@@ -37,12 +38,14 @@ class DataWidget(QWidget):
         self.dataset_combo.addItem("Large (100 jobs × 10 machines)", "large")
         self.load_button = QPushButton("Nạp bộ dữ liệu")
         self.generate_button = QPushButton("Tạo dữ liệu mới")
-        self.open_button = QPushButton("Mở JSON...")
+        self.open_button = QPushButton("Mở file...")
+        self.save_button = QPushButton("Lưu JSON...")
         row.addWidget(QLabel("Quy mô:"))
         row.addWidget(self.dataset_combo, 1)
         row.addWidget(self.load_button)
         row.addWidget(self.generate_button)
         row.addWidget(self.open_button)
+        row.addWidget(self.save_button)
         layout.addLayout(row)
 
         self.info_label = QLabel("Chưa có dữ liệu.")
@@ -53,7 +56,9 @@ class DataWidget(QWidget):
 
         self.load_button.clicked.connect(self.load_selected_dataset)
         self.generate_button.clicked.connect(self.generate_selected_dataset)
-        self.open_button.clicked.connect(self.open_json)
+        self.open_button.clicked.connect(self.open_file)
+        self.save_button.clicked.connect(self.save_json)
+        self.combo = self.dataset_combo   # tên cũ, giữ để tương thích
         self.dataset_combo.currentIndexChanged.connect(self._load_if_available)
 
     def _set_problem(self, problem):
@@ -73,23 +78,31 @@ class DataWidget(QWidget):
         )
         self.problem_changed.emit(problem)
 
+    def _clear_problem(self, message):
+        """Bỏ ma trận cũ để không chạy nhầm dữ liệu khác với quy mô đang chọn."""
+        self._problem = None
+        self.table.clear()
+        self.table.setRowCount(0)
+        self.table.setColumnCount(0)
+        self.info_label.setText(message)
+
+    def _load_standard(self, key):
+        try:
+            self._set_problem(load_standard_problem(key, self.data_dir))
+        except Exception as exc:
+            self._clear_problem("Chưa có dữ liệu.")
+            QMessageBox.critical(self, "Không thể nạp dữ liệu", str(exc))
+
     def _load_if_available(self, index):
         key = self.dataset_combo.itemData(index)
-        spec = BENCHMARK_DATASETS[key]
-        path = self.data_dir / spec["filename"]
-        if path.exists():
-            try:
-                self._set_problem(load_problem(path))
-            except Exception as exc:
-                QMessageBox.critical(self, "Lỗi dữ liệu", str(exc))
+        filename = BENCHMARK_DATASETS[key]["filename"]
+        if (self.data_dir / filename).exists():
+            self._load_standard(key)
+        else:
+            self._clear_problem(f"Chưa có file {filename}. Bấm \"Tạo dữ liệu mới\" hoặc \"Mở file...\".")
 
     def load_selected_dataset(self):
-        key = self.dataset_combo.currentData()
-        path = self.data_dir / BENCHMARK_DATASETS[key]["filename"]
-        try:
-            self._set_problem(load_problem(path))
-        except Exception as exc:
-            QMessageBox.critical(self, "Không thể nạp dữ liệu", str(exc))
+        self._load_standard(self.dataset_combo.currentData())
 
     def generate_selected_dataset(self):
         key = self.dataset_combo.currentData()
@@ -100,15 +113,32 @@ class DataWidget(QWidget):
         except Exception as exc:
             QMessageBox.critical(self, "Không thể tạo dữ liệu", str(exc))
 
-    def open_json(self):
+    def open_file(self):
+        """Mở ma trận P từ .json hoặc .csv; cả hai đều kiểm tra miền [10, 100]."""
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Chọn ma trận UPMS", str(self.data_dir), "JSON (*.json)"
+            self, "Chọn ma trận UPMS", str(self.data_dir), "Dữ liệu UPMS (*.json *.csv)"
+        )
+        if not filename:
+            return
+        loader = load_matrix_csv if filename.lower().endswith(".csv") else load_problem
+        try:
+            self._set_problem(loader(filename))
+        except Exception as exc:
+            QMessageBox.critical(self, "File không hợp lệ", str(exc))
+
+    open_json = open_file   # tên cũ
+
+    def save_json(self):
+        if self._problem is None:
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Lưu ma trận UPMS", str(self.data_dir / "upms_data.json"), "JSON (*.json)"
         )
         if filename:
             try:
-                self._set_problem(load_problem(filename))
-            except Exception as exc:
-                QMessageBox.critical(self, "File không hợp lệ", str(exc))
+                save_problem(self._problem, filename)
+            except OSError as exc:
+                QMessageBox.warning(self, "Lỗi lưu file", str(exc))
 
     def get_selected_matrix(self) -> np.ndarray:
         if self._problem is None:

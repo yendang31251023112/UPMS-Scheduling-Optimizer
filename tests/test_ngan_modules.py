@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core.dataset_loader import generate_standard_datasets, load_problem
+from core.dataset_loader import generate_standard_datasets, load_matrix_csv, load_problem, load_standard_problem
 from core.summary_statistics import summarize_results
 from tests.statistical_tests import build_final_table, cliffs_delta, compare_algorithms, holm_adjust
 
@@ -128,6 +128,39 @@ class TestNganModules(unittest.TestCase):
                 self.assertEqual(a, b, name)
 
 
+class TestLoaderFixes(unittest.TestCase):
+    def test_load_standard_problem(self):
+        for name, shape in (("small", (10, 3)), ("medium", (30, 5)), ("large", (100, 10))):
+            p = load_standard_problem(name)
+            self.assertEqual((p.num_jobs, p.num_machines), shape)
+        with self.assertRaises(ValueError):
+            load_standard_problem("huge")
+
+    def test_standard_problem_wrong_size_rejected(self):
+        text = (ROOT / "data" / "medium_30x5.json").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "small_10x3.json").write_text(text, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_standard_problem("small", data_dir=tmp)
+
+    def test_csv_validates_processing_time_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad, good = Path(tmp) / "bad.csv", Path(tmp) / "good.csv"
+            bad.write_text("5,20\n30,40\n", encoding="utf-8")
+            good.write_text("10,20\n30,100\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_matrix_csv(bad)
+            self.assertEqual(load_matrix_csv(bad, validate_benchmark=False).num_jobs, 2)
+            self.assertEqual(load_matrix_csv(good).num_machines, 2)
+
+    def test_json_with_bom_loads(self):
+        text = (ROOT / "data" / "small_10x3.json").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bom.json"
+            path.write_text(text, encoding="utf-8-sig")
+            self.assertEqual(load_problem(path).num_jobs, 10)
+
+
 @unittest.skipUnless(importlib.util.find_spec("PyQt6"), "Chưa cài PyQt6")
 class TestDataWidget(unittest.TestCase):
     @classmethod
@@ -144,6 +177,30 @@ class TestDataWidget(unittest.TestCase):
             w.dataset_combo.setCurrentIndex(index)
             self.assertEqual(w.get_selected_matrix().shape, shape)
             self.assertEqual(w.get_problem().num_machines, shape[0])
+
+    def test_signal_and_combo_names(self):
+        from gui.data_widget import DataWidget
+        w = DataWidget()
+        got = []
+        w.problem_changed.connect(got.append)
+        w.combo.setCurrentIndex(1)               # alias của dataset_combo
+        self.assertIs(w.combo, w.dataset_combo)
+        self.assertEqual(len(got), 1)
+        self.assertFalse(hasattr(w, "problemChanged"))
+
+    def test_missing_file_does_not_keep_previous_matrix(self):
+        from gui.data_widget import DataWidget
+        from unittest import mock
+        from PyQt6.QtWidgets import QMessageBox
+        w = DataWidget()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(QMessageBox, "critical"):
+            w.data_dir = Path(tmp)
+            w.dataset_combo.setCurrentIndex(1)
+            with self.assertRaises(RuntimeError):
+                w.get_problem()
+
+    def test_no_duplicate_widget_in_core(self):
+        self.assertFalse((ROOT / "core" / "data_widget.py").exists())
 
 
 if __name__ == "__main__":

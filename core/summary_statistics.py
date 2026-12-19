@@ -50,15 +50,24 @@ def load_raw_results(path, expected_nfe=MAX_EVALUATIONS):
 
 def summarize_results(rows, expected_nfe=MAX_EVALUATIONS):
     """Trả về list dict theo (dataset, algorithm): Best, Worst, Mean, Median,
-    Sample StdDev, Runtime, NFE."""
+    Sample StdDev, Success Rate, Runtime, NFE.
+
+    Success Rate (%) = tỷ lệ lần chạy đạt Best Known của dataset, tức Makespan
+    nhỏ nhất trong TẤT CẢ lần chạy của mọi thuật toán có trong rows.
+    Best Known không đồng nghĩa với nghiệm tối ưu đã được chứng minh."""
     _validate_rows(rows, expected_nfe)
     groups = defaultdict(list)
     for row in rows:
         groups[(str(row["dataset"]), str(row["algorithm"]))].append(row)
+    best_known = {}
+    for row in rows:
+        ds, value = str(row["dataset"]), float(row["makespan"])
+        best_known[ds] = min(value, best_known.get(ds, value))
     output = []
     for (dataset, algorithm), group in sorted(groups.items()):
         values = [float(r["makespan"]) for r in group]
         runtimes = [float(r["runtime"]) for r in group]
+        hits = sum(math.isclose(v, best_known[dataset], abs_tol=1e-9) for v in values)
         output.append({
             "dataset": dataset,
             "algorithm": algorithm,
@@ -68,6 +77,8 @@ def summarize_results(rows, expected_nfe=MAX_EVALUATIONS):
             "Mean": mean(values),
             "Median": median(values),
             "Sample StdDev": stdev(values) if len(values) > 1 else 0.0,
+            "Best Known": best_known[dataset],
+            "Success Rate (%)": 100.0 * hits / len(values),
             "Runtime Mean": mean(runtimes),
             "Runtime Sample StdDev": stdev(runtimes) if len(runtimes) > 1 else 0.0,
             "Mean NFE": mean(int(r["evaluation_count"]) for r in group),
